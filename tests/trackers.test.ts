@@ -131,11 +131,13 @@ describe("tracker scales", () => {
     expect(parseLegend(storeLegend({ scale: sleep }))).toEqual({
       legend: [],
       scale: sleep,
+      list: false,
     })
     const answers = cleanLegend(["Low", "High"])
     expect(parseLegend(storeLegend({ legend: answers }))).toEqual({
       legend: answers,
       scale: null,
+      list: false,
     })
   })
 })
@@ -218,5 +220,56 @@ describe("a scale in one colour", () => {
     expect(lum(low)).toBeGreaterThan(lum("#5598e7"))
     expect(lum(high)).toBeLessThan(lum("#5598e7"))
     expect(scaleColor(shade, 5)).not.toMatch(/^#ff/)
+  })
+})
+
+describe("a scale with whole-number ends, turned into answers", () => {
+  it("splits at whole numbers", () => {
+    const any = cleanScale({ min: 1, max: 10, step: 0 })!
+    const g = groupScale(any, 4)
+    expect(g.map((x) => [x.from, x.to])).toEqual([
+      [1, 3],
+      [3, 6],
+      [6, 8],
+      [8, 10],
+    ])
+    expect(g.map((x) => x.label)).toEqual(["1–3", "3–6", "6–8", "8–10"])
+    for (const n of [1, 2.9, 3, 5.5, 9.99, 10])
+      expect(groupOf(g, n)).toBeDefined()
+  })
+
+  it("keeps decimals when there aren't enough whole numbers", () => {
+    const g = groupScale(cleanScale({ min: 0, max: 2, step: 0 })!, 4)
+    expect(g.map((x) => x.from)).toEqual([0, 0.5, 1, 1.5])
+  })
+
+  it("keeps decimals when an end isn't whole", () => {
+    const g = groupScale(cleanScale({ min: 0.5, max: 10, step: 0 })!, 3)
+    expect(g[1].from).not.toSatisfy(Number.isInteger)
+  })
+})
+
+describe("a scale's quick picks", () => {
+  it("are whole numbers when both ends are", async () => {
+    const { scalePoints } = await import("@/features/trackers/legend")
+    // any number, 1–10: every whole number
+    expect(scalePoints(cleanScale({ min: 1, max: 10, step: 0 })!)).toEqual([
+      1, 2, 3, 4, 5, 6, 7, 8, 9, 10,
+    ])
+    // a wide one: 7 whole numbers across it
+    const wide = scalePoints(cleanScale({ min: 0, max: 100, step: 0 })!)
+    expect(wide).toHaveLength(7)
+    expect(wide.every(Number.isInteger)).toBe(true)
+    expect([wide[0], wide[6]]).toEqual([0, 100])
+    // half steps, few of them: still each step
+    expect(scalePoints(cleanScale({ min: 0, max: 2, step: 0.5 })!)).toEqual([
+      0, 0.5, 1, 1.5, 2,
+    ])
+    // an end with a decimal: as before
+    expect(
+      scalePoints(cleanScale({ min: 0.5, max: 2, step: 0 })!).some(
+        (n) => !Number.isInteger(n),
+      ),
+    ).toBe(true)
   })
 })

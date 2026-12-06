@@ -6,11 +6,52 @@ import { useRouter } from "next/navigation"
 import { useEffect, useRef, useState } from "react"
 import type { ThreadRef } from "@/features/threads/membership"
 import { holdOrder } from "@/components/threadOrder"
+import { TrashIcon } from "@/components/icons"
 
-// "×" on a passage in a thread: take it out, after asking if you're sure.
+// The bin on a passage in a thread: take it out, after asking if you're sure.
 // For a question's thread the answer is unlinked from the question; for
 // other threads the passage is left out of threads. Nothing in your entries
 // changes either way.
+// Take a passage out of a thread (the bin here, or a swipe): asks the app,
+// keeps the page's order, offers undo. Gives whether it worked.
+export function useRemoveFromThread(item: string, thread: ThreadRef) {
+  const router = useRouter()
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+
+  async function remove() {
+    setBusy(true)
+    setError(null)
+    const res = await fetch("/api/threads/remove", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ item, thread }),
+    }).catch(() => null)
+    setBusy(false)
+    if (!res?.ok) {
+      // say why, rather than look like it worked
+      const why = await res
+        ?.json()
+        .then((d) => d?.error)
+        .catch(() => null)
+      setError(
+        why ??
+          (res
+            ? "Couldn’t remove it. Try again, or restart the app."
+            : "Couldn’t reach the app."),
+      )
+      return false
+    }
+    const data = await res.json().catch(() => null)
+    // keep the page's order as it is (the thread may have a new id now)
+    holdOrder(thread.id, data?.thread)
+    showUndo({ label: "Removed from the thread", token: data?.undo })
+    router.refresh()
+    return true
+  }
+  return { remove, busy, error }
+}
+
 function RemoveFromThreadButtonInner({
   item,
   thread,
@@ -18,10 +59,8 @@ function RemoveFromThreadButtonInner({
   item: string
   thread: ThreadRef
 }) {
-  const router = useRouter()
   const [asking, setAsking] = useState(false)
-  const [busy, setBusy] = useState(false)
-  const [error, setError] = useState<string | null>(null)
+  const { remove: removeIt, busy, error } = useRemoveFromThread(item, thread)
   const anchor = useRef<HTMLSpanElement>(null)
 
   useEffect(() => {
@@ -34,34 +73,7 @@ function RemoveFromThreadButtonInner({
   }, [asking])
 
   async function remove() {
-    setBusy(true)
-    setError(null)
-    const res = await fetch("/api/threads/remove", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ item, thread }),
-    }).catch(() => null)
-    setBusy(false)
-    if (!res?.ok) {
-      // keep the question open and say why, rather than look like it worked
-      const why = await res
-        ?.json()
-        .then((d) => d?.error)
-        .catch(() => null)
-      setError(
-        why ??
-          (res
-            ? "Couldn’t remove it. Try again, or restart the app."
-            : "Couldn’t reach the app."),
-      )
-      return
-    }
-    const data = await res.json().catch(() => null)
-    // keep the page's order as it is (the thread may have a new id now)
-    holdOrder(thread.id, data?.thread)
-    showUndo({ label: "Removed from the thread", token: data?.undo })
-    setAsking(false)
-    router.refresh()
+    if (await removeIt()) setAsking(false)
   }
 
   return (
@@ -77,7 +89,7 @@ function RemoveFromThreadButtonInner({
             : "text-stone-500 opacity-0 hover:bg-white/10 hover:text-rose-300 focus:opacity-100 group-hover/member:opacity-100 pointer-coarse:opacity-60"
         }`}
       >
-        ×
+        <TrashIcon />
       </button>
       {asking && (
         <span

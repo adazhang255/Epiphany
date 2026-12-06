@@ -19,6 +19,10 @@ import {
   scaleColor,
   scaleEnds,
   trackerAnswer,
+  LIST_MAX,
+  listColor,
+  sameAnswer,
+  type ListOrder,
   scaleGradient,
   SCALE_STYLES,
   scaleValue,
@@ -32,6 +36,7 @@ import {
   type LegendItem,
   groupOf,
   groupScale,
+  scalePoints,
   stepCount,
   type ScaleGroup,
 } from "@/features/trackers/legend"
@@ -133,6 +138,7 @@ function TrackerForm({
     name: string
     legend: LegendItem[]
     scale: Scale | null
+    list: boolean
     // days carried over to new answers (answers became a scale, or back)
     remap?: Record<string, string | null>
   }) => void
@@ -142,6 +148,9 @@ function TrackerForm({
   const [legend, setLegend] = useState<LegendItem[]>(initial?.legend ?? [])
   // a scale instead of answers (chosen when it's made)
   const [scale, setScale] = useState<Scale | null>(initial?.scale ?? null)
+  // or a list: whatever you write each day, no set answers (chosen when
+  // it's made: a list's days don't turn into answers, or back)
+  const [list, setList] = useState(initial?.list ?? false)
   // the scale's numbers as typed (a half-typed "-" or "0." stays put)
   const [typed, setTyped] = useState(() => {
     const s = initial?.scale ?? DEFAULT_SCALE
@@ -254,8 +263,39 @@ function TrackerForm({
   const remap = remapFor(cleanLegend(legend))
   const carried = remap ? answered.filter((v) => remap[v]).length : 0
 
+  // an answered tracker becoming a list: every day keeps its answer, as text
+  const toList = Boolean(initial) && !initial?.list && list
+  const textOf = (t: TrackerView) =>
+    Object.fromEntries(
+      [...new Set(Object.values(t.marks))].map((v) => [
+        v,
+        trackerAnswer(t, v)?.label ?? null,
+      ]),
+    )
+
   async function save() {
     if (!name.trim()) return setError("Write the question first.")
+    if (list) {
+      setSaving(true)
+      setError("")
+      const { ok, data } = initial
+        ? await send(`/api/trackers/${initial.id}`, "PATCH", {
+            name,
+            list: true,
+          })
+        : await send("/api/trackers", "POST", { name, list: true })
+      setSaving(false)
+      if (!ok) return setError(data?.error ?? "Couldn't save it.")
+      return onDone({
+        id: initial?.id ?? data.id,
+        name: name.trim(),
+        legend: [],
+        scale: null,
+        list: true,
+        // (answers or a scale becoming a list: each day's answer, as text)
+        remap: toList ? textOf(initial!) : undefined,
+      })
+    }
     if (scale && !scaleNow)
       return setError("Make the lowest number smaller than the highest.")
     const clean = cleanLegend(legend)
@@ -279,6 +319,7 @@ function TrackerForm({
       name: name.trim(),
       legend: scaleNow ? [] : clean,
       scale: scaleNow,
+      list: false,
       remap,
     })
   }
@@ -320,21 +361,25 @@ function TrackerForm({
       </label>
       <p className="mt-1 text-sm text-stone-400">
         Something to answer each day, apart from your entries.{" "}
-        {scale
-          ? "Answer it with any number between two ends (hours slept, 1–10…)."
-          : "Your local AI suggests the answers; change them as you like."}
+        {list
+          ? "Write whatever the answer is each day (what you read, who you saw…): nothing has to repeat."
+          : scale
+            ? "Answer it with any number between two ends (hours slept, 1–10…)."
+            : "Your local AI suggests the answers; change them as you like."}
       </p>
       <div className="mt-4 flex flex-col gap-2 sm:flex-row">
         <input
           id="tracker-question"
           value={name}
           onChange={(e) => setName(e.target.value)}
-          onKeyDown={(e) => e.key === "Enter" && !legend.length && suggest()}
+          onKeyDown={(e) =>
+            e.key === "Enter" && !list && !legend.length && suggest()
+          }
           placeholder="e.g. How am I feeling?"
           maxLength={120}
           className="min-w-0 flex-1 rounded-xl border border-white/10 bg-white/[0.04] px-4 py-2.5 text-stone-100 outline-none focus:border-white/30"
         />
-        {!scale && (
+        {!scale && !list && (
           <button
             type="button"
             onClick={suggest}
@@ -361,25 +406,58 @@ function TrackerForm({
           [
             ["answers", "Answers"],
             ["scale", "Number scale"],
+            ["list", "List"],
           ] as const
-        ).map(([kind, label]) => {
-          const on = (kind === "scale") === Boolean(scale)
-          return (
-            <button
-              key={kind}
-              type="button"
-              role="radio"
-              aria-checked={on}
-              onClick={() => !on && switchTo(kind === "scale")}
-              className={`rounded-full px-3 py-1 transition ${on ? "bg-white/10 text-ink" : "text-stone-400 hover:text-stone-200"}`}
-            >
-              {label}
-            </button>
-          )
-        })}
+        )
+          // a list stays a list, and answers or a scale don't become one
+          // (their days wouldn't carry over)
+          .filter(([kind]) => !initial?.list || kind === "list")
+          .map(([kind, label]) => {
+            const on = list
+              ? kind === "list"
+              : kind !== "list" && (kind === "scale") === Boolean(scale)
+            return (
+              <button
+                key={kind}
+                type="button"
+                role="radio"
+                aria-checked={on}
+                title={
+                  kind === "list"
+                    ? "Write each day's answer: no set answers to pick from"
+                    : undefined
+                }
+                onClick={() => {
+                  if (on) return
+                  setError("")
+                  if (kind === "list") return setList(true)
+                  setList(false)
+                  // (back from List: answers or the scale stay as they were)
+                  if (Boolean(scale) !== (kind === "scale"))
+                    switchTo(kind === "scale")
+                }}
+                className={`rounded-full px-3 py-1 transition ${on ? "bg-white/10 text-ink" : "text-stone-400 hover:text-stone-200"}`}
+              >
+                {label}
+              </button>
+            )
+          })}
       </div>
 
-      {scale && (
+      {toList && (
+        <p className="mt-3 max-w-2xl text-xs text-stone-400">
+          {(() => {
+            const n = Object.keys(initial!.marks).length
+            return n === 0
+              ? ""
+              : n === 1
+                ? "Its 1 answered day carries over, as its answer written out. "
+                : `All ${n} answered days carry over, each as its answer written out. `
+          })()}
+          A list can&apos;t be turned back into set answers or a scale.
+        </p>
+      )}
+      {scale && !list && (
         <div className="mt-4 space-y-3">
           <div className="flex flex-wrap items-end gap-3 text-sm text-stone-400">
             {(
@@ -582,7 +660,7 @@ function TrackerForm({
         </div>
       )}
 
-      {!scale && legend.length > 0 && (
+      {!scale && !list && legend.length > 0 && (
         <ol className="mt-4 space-y-1.5">
           {legend.map((item, i) => (
             <li key={item.key} className="flex items-center gap-2">
@@ -651,7 +729,7 @@ function TrackerForm({
           ))}
         </ol>
       )}
-      {!scale && legend.length < 9 && (
+      {!scale && !list && legend.length < 9 && (
         <button
           type="button"
           onClick={() =>
@@ -824,7 +902,496 @@ function ScaleAnswer({
   )
 }
 
-export function TrackerCard({
+// A list tracker: write the day's answer (today, or a day you pick), and
+// every answer so far underneath, newest first. Nothing has to repeat.
+function ListTrackerCard({
+  tracker,
+  today,
+  onChange,
+  onColors,
+  onOrder,
+  onEdit,
+  onDelete,
+  nav,
+}: React.ComponentProps<typeof TrackerCard>) {
+  const marks = tracker.marks
+  const chosen = tracker.colors
+  // the answer whose colour is being chosen (sameAnswer's form), and the
+  // day row it was opened from
+  const [coloring, setColoring] = useState<string | null>(null)
+  const colorSave = useRef<ReturnType<typeof setTimeout>>(undefined)
+  // choose an answer's colour (null: its own again): shown at once, saved
+  // once the slider rests
+  function recolor(answer: string, color: string | null) {
+    const key = sameAnswer(answer)
+    const before = chosen ?? {}
+    const next = { ...before }
+    if (color) next[key] = color
+    else delete next[key]
+    onColors?.(next)
+    clearTimeout(colorSave.current)
+    colorSave.current = setTimeout(async () => {
+      const { ok, data } = await send(`/api/trackers/${tracker.id}`, "PATCH", {
+        answerColor: { answer, color },
+      })
+      if (!ok) setError(data?.error ?? "Couldn't save that colour.")
+      else {
+        setError("")
+        onColors?.(data.colors)
+      }
+    }, 350)
+  }
+  const [day, setDay] = useState(today)
+  const [text, setText] = useState(marks[today] ?? "")
+  const [saving, setSaving] = useState(false)
+  const [error, setError] = useState("")
+  const [asking, setAsking] = useState(false)
+  const [shown, setShown] = useState(30)
+  // the list's order: newest first, or by colour (round the colour wheel,
+  // each answer's days together, newest first within it)
+  // (kept with the tracker, so it stays that way)
+  const order = tracker.order ?? "date"
+  async function setOrder(next: ListOrder) {
+    if (next === order) return
+    onOrder?.(next)
+    const { ok, data } = await send(`/api/trackers/${tracker.id}`, "PATCH", {
+      listOrder: next,
+    })
+    if (!ok) {
+      onOrder?.(order)
+      setError(data?.error ?? "Couldn't keep that order.")
+    }
+  }
+  const box = useRef<HTMLInputElement>(null)
+  // the day pointed at, in the grid or the list: lit in both
+  const [hover, setHover] = useState<string | null>(null)
+
+  const days = Object.entries(marks).sort((a, b) => (a[0] < b[0] ? 1 : -1))
+  const thisYear = today.slice(0, 4)
+  const inYear = days.filter(([d]) => d.startsWith(`${thisYear}-`)).length
+  // the year in the grid (any with answers, and this one)
+  const years = [
+    ...new Set([Number(thisYear), ...days.map(([d]) => Number(d.slice(0, 4)))]),
+  ].sort((a, b) => b - a)
+  const [year, setYear] = useState(Number(thisYear))
+  const weeks = useMemo(() => buildYear(year), [year])
+  // the days by colour: hue round the wheel (grey last), the same answer
+  // together, then newest first (days is already newest first)
+  const byColor = (() => {
+    const at = (v: string) => colorHue(listColor(marks, v, chosen))
+    return days
+      .map((day, i) => ({ day, i, hue: at(day[1]), key: sameAnswer(day[1]) }))
+      .sort((a, b) => a.hue - b.hue || a.key.localeCompare(b.key) || a.i - b.i)
+      .map((x) => x.day)
+  })()
+
+  // pick a day to write (or change) its answer
+  function pick(d: string) {
+    setDay(d)
+    setText(marks[d] ?? "")
+    setError("")
+    box.current?.focus()
+  }
+
+  async function save(d: string, value: string) {
+    const clean = value.replace(/\s+/g, " ").trim()
+    if ((marks[d] ?? "") === clean) return
+    const before = marks
+    const next = { ...marks }
+    if (clean) next[d] = clean
+    else delete next[d]
+    onChange(next)
+    setSaving(true)
+    const { ok, data } = await send(
+      `/api/trackers/${tracker.id}/marks`,
+      "PUT",
+      {
+        day: d,
+        value: clean || null,
+      },
+    )
+    setSaving(false)
+    if (!ok) {
+      onChange(before)
+      setError(data?.error ?? "Couldn't save that day. Try again.")
+    } else setError("")
+  }
+
+  return (
+    <section className="rounded-2xl border border-white/[0.07] bg-panel p-5">
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div className="min-w-0">
+          <h3 className="font-serif text-xl text-ink">{tracker.name}</h3>
+          <p className="mt-1 text-sm text-stone-400">
+            {inYear} {inYear === 1 ? "day" : "days"} written in {thisYear}.
+          </p>
+        </div>
+        <div className="flex flex-wrap items-center gap-3 text-xs">
+          {years.length > 1 &&
+            years.map((y) => (
+              <button
+                key={y}
+                type="button"
+                onClick={() => setYear(y)}
+                className={`rounded-md px-2 py-1 font-mono ${y === year ? "bg-white/10 text-ink" : "text-stone-500 hover:text-stone-200"}`}
+              >
+                {y}
+              </button>
+            ))}
+          {onEdit && (
+            <button
+              type="button"
+              onClick={onEdit}
+              className="text-stone-400 underline hover:text-stone-200"
+            >
+              Edit
+            </button>
+          )}
+          {!onDelete ? null : asking ? (
+            <span className="flex items-center gap-2">
+              <span className="text-rose-200">
+                Delete it and its {days.length} days?
+              </span>
+              <button
+                type="button"
+                onClick={onDelete}
+                className="rounded bg-rose-400 px-2 py-0.5 font-bold text-stone-950"
+              >
+                Delete
+              </button>
+              <button
+                type="button"
+                onClick={() => setAsking(false)}
+                className="text-stone-400"
+              >
+                Cancel
+              </button>
+            </span>
+          ) : (
+            <button
+              type="button"
+              onClick={() => setAsking(true)}
+              className="text-stone-500 hover:text-rose-300"
+            >
+              Delete
+            </button>
+          )}
+        </div>
+      </div>
+
+      {/* the day's answer: saved on Enter or when you click away */}
+      <form
+        onSubmit={(e) => {
+          e.preventDefault()
+          void save(day, text)
+        }}
+        className="mt-4 flex flex-wrap items-center gap-2"
+      >
+        <input
+          type="date"
+          value={day}
+          max={today}
+          onChange={(e) => e.target.value && pick(e.target.value)}
+          aria-label="Which day"
+          className="rounded-lg border border-white/10 bg-white/[0.03] px-2 py-1.5 font-mono text-xs text-stone-300 outline-none [color-scheme:dark] focus:border-white/30"
+        />
+        <input
+          ref={box}
+          value={text}
+          onChange={(e) => setText(e.target.value)}
+          onBlur={() => void save(day, text)}
+          maxLength={LIST_MAX}
+          placeholder={day === today ? "Today's answer…" : "That day's answer…"}
+          aria-label={`${tracker.name}: ${day === today ? "today" : niceDay(day)}`}
+          className="min-w-0 flex-1 rounded-lg border border-white/10 bg-white/[0.03] px-3 py-1.5 text-sm text-stone-100 outline-none focus:border-white/30"
+        />
+        <span className="w-14 text-xs text-stone-500" aria-live="polite">
+          {saving
+            ? "Saving…"
+            : marks[day] && marks[day] === text.trim()
+              ? "Saved"
+              : ""}
+        </span>
+      </form>
+      {error && <p className="mt-2 text-sm text-rose-300">{error}</p>}
+
+      <div className="mt-4 flex items-start gap-2 sm:gap-4">
+        {nav?.prev}
+        <div className="min-w-0 flex-1">
+          {/* the year: each day with an answer in that answer's colour
+              (the same answer, the same colour); click a day to write it */}
+          <div className="overflow-x-auto pb-1">
+            <div
+              className="inline-grid grid-flow-col grid-rows-7"
+              style={{ gap: GAP }}
+              onMouseLeave={() => setHover(null)}
+            >
+              {weeks.flat().map((date, i) => {
+                if (!date)
+                  return <span key={i} style={{ width: CELL, height: CELL }} />
+                const k = dayKey(date)
+                const v = marks[k]
+                const lit = k === hover || k === day
+                return (
+                  <button
+                    key={k}
+                    type="button"
+                    onClick={() => k <= today && pick(k)}
+                    onMouseEnter={() => setHover(k)}
+                    disabled={k > today}
+                    aria-label={`${niceDay(k)}${v ? `: ${v}` : ""}`}
+                    title={`${niceDay(k)}${v ? `: ${v}` : ""}`}
+                    className="rounded-[3px] transition-transform hover:scale-125 disabled:opacity-30"
+                    style={{
+                      width: CELL,
+                      height: CELL,
+                      background: v
+                        ? listColor(marks, v, chosen)
+                        : "rgba(255,255,255,0.05)",
+                      outline: lit ? "2px solid #f5f0e6" : undefined,
+                      outlineOffset: 1,
+                    }}
+                  />
+                )
+              })}
+            </div>
+          </div>
+
+          {days.length > 1 && (
+            <div
+              role="group"
+              aria-label="Order the list"
+              className="mt-4 inline-flex rounded-lg border border-white/10 p-0.5 text-xs"
+            >
+              {(
+                [
+                  ["date", "Newest first"],
+                  ["color", "By colour"],
+                ] as const
+              ).map(([o, label]) => (
+                <button
+                  key={o}
+                  type="button"
+                  aria-pressed={order === o}
+                  onClick={() => setOrder(o)}
+                  className={`flex items-center gap-1.5 rounded-md px-2.5 py-1 ${order === o ? "bg-white/10 text-ink" : "text-stone-500 hover:text-stone-200"}`}
+                >
+                  {o === "color" && (
+                    <span
+                      aria-hidden
+                      className="h-2.5 w-2.5 rounded-full"
+                      style={{
+                        background: `conic-gradient(${HUES.replace(/ [\d.]+%/g, "")})`,
+                      }}
+                    />
+                  )}
+                  {label}
+                </button>
+              ))}
+            </div>
+          )}
+          {days.length === 0 ? (
+            <p className="py-6 text-center text-sm text-stone-500">
+              Nothing written yet.
+            </p>
+          ) : (
+            <ol
+              className="mt-3 space-y-1.5"
+              onMouseLeave={() => setHover(null)}
+            >
+              {(order === "color" ? byColor : days)
+                .slice(0, shown)
+                .map(([d, v]) => {
+                  const color = listColor(marks, v, chosen)
+                  const open = coloring === `${d}`
+                  return (
+                    <li
+                      key={d}
+                      onMouseEnter={() => setHover(d)}
+                      className={`group/day flex flex-wrap items-center gap-x-3 gap-y-2 rounded-lg px-2 py-1 transition ${d === hover ? "bg-white/[0.04]" : ""}`}
+                    >
+                      {/* its colour: click to choose another (for every
+                        day with this answer) */}
+                      <button
+                        type="button"
+                        onClick={() => setColoring(open ? null : d)}
+                        aria-expanded={open}
+                        aria-label={`Colour of “${v}”`}
+                        title="Change this answer's colour"
+                        className="grid h-5 w-5 shrink-0 place-items-center rounded-md hover:bg-white/10"
+                      >
+                        <span
+                          aria-hidden
+                          className={`h-3 w-3 rounded-[3px] ${open ? "ring-2 ring-stone-100 ring-offset-1 ring-offset-panel" : ""}`}
+                          style={{ background: color }}
+                        />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => pick(d)}
+                        title="Change this day's answer"
+                        className={`w-28 shrink-0 text-left font-mono text-[11px] uppercase tracking-wider ${d === day ? "text-ink" : "text-stone-500 hover:text-stone-300"}`}
+                      >
+                        {niceDay(d).replace(/^\w+, /, "")}
+                      </button>
+                      <ListAnswer
+                        value={v}
+                        color={color}
+                        label={niceDay(d)}
+                        onSave={(next) => {
+                          // the box above, if it's on this day, follows
+                          if (d === day) setText(next)
+                          void save(d, next)
+                        }}
+                      />
+                      <button
+                        type="button"
+                        onClick={() => void save(d, "")}
+                        aria-label={`Clear ${niceDay(d)}`}
+                        title="Clear this day"
+                        className="ml-auto text-stone-600 opacity-0 transition hover:text-rose-300 focus:opacity-100 group-hover/day:opacity-100 pointer-coarse:opacity-60"
+                      >
+                        ×
+                      </button>
+                      {open && (
+                        // every day with this answer takes the colour
+                        <div className="flex basis-full flex-wrap items-center gap-3 pb-1 pl-8 text-xs text-stone-400">
+                          <input
+                            type="range"
+                            min={0}
+                            max={SLIDER_MAX}
+                            value={colorHue(color)}
+                            onChange={(e) =>
+                              recolor(v, hueColor(Number(e.target.value)))
+                            }
+                            onKeyDown={(e) =>
+                              e.key === "Escape" && setColoring(null)
+                            }
+                            autoFocus
+                            aria-label={`Colour of “${v}”`}
+                            className="tracker-hue w-40 shrink-0 sm:w-56"
+                            style={{
+                              background: `linear-gradient(to right, ${HUES})`,
+                            }}
+                          />
+                          <span>
+                            for every “
+                            {v.length > 24 ? `${v.slice(0, 24)}…` : v}” day
+                          </span>
+                          {chosen?.[sameAnswer(v)] && (
+                            <button
+                              type="button"
+                              onClick={() => recolor(v, null)}
+                              className="underline hover:text-stone-200"
+                            >
+                              Its own colour
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => setColoring(null)}
+                            className="rounded-md bg-white/10 px-2 py-0.5 text-stone-200 hover:bg-white/15"
+                          >
+                            Done
+                          </button>
+                        </div>
+                      )}
+                    </li>
+                  )
+                })}
+              {days.length > shown && (
+                <li className="pt-2">
+                  <button
+                    type="button"
+                    onClick={() => setShown((n) => n + 60)}
+                    className="text-xs text-stone-400 underline hover:text-stone-200"
+                  >
+                    Show more ({days.length - shown} older)
+                  </button>
+                </li>
+              )}
+            </ol>
+          )}
+        </div>
+        {nav?.next}
+      </div>
+    </section>
+  )
+}
+
+// a day's answer in a list, in its colour: click it to change it in place
+// (Enter or clicking away saves, Escape puts it back; emptied, it clears)
+function ListAnswer({
+  value,
+  color,
+  label,
+  onSave,
+}: {
+  value: string
+  color: string
+  label: string
+  onSave: (value: string) => void
+}) {
+  const [draft, setDraft] = useState<string | null>(null)
+  const style = { background: tint(color, 0.14), borderColor: tint(color, 0.5) }
+  if (draft === null)
+    return (
+      <button
+        type="button"
+        onClick={() => setDraft(value)}
+        title="Click to edit"
+        aria-label={`${label}: ${value}. Edit`}
+        className="min-w-0 cursor-text truncate rounded-full border px-2.5 py-0.5 text-left text-sm text-stone-100 hover:brightness-125"
+        style={style}
+      >
+        {value}
+      </button>
+    )
+  const done = (keep: boolean) => {
+    const next = draft.replace(/\s+/g, " ").trim()
+    setDraft(null)
+    if (keep && next !== value) onSave(next)
+  }
+  return (
+    <input
+      autoFocus
+      value={draft}
+      maxLength={LIST_MAX}
+      onChange={(e) => setDraft(e.target.value)}
+      onFocus={(e) => e.currentTarget.select()}
+      onBlur={() => done(true)}
+      onKeyDown={(e) => {
+        if (e.key === "Enter") done(true)
+        if (e.key === "Escape") done(false)
+      }}
+      aria-label={`${label}: answer`}
+      placeholder="Empty clears the day"
+      className="min-w-0 flex-1 rounded-full border px-2.5 py-0.5 text-sm text-stone-100 outline-none"
+      style={style}
+    />
+  )
+}
+
+// A tracker's card: a list's, or the year grid for answers or a scale.
+export function TrackerCard(
+  props: React.ComponentProps<typeof GridTrackerCard> & {
+    // a list's chosen colours, changed
+    onColors?: (colors: Record<string, string>) => void
+    // a list's order, changed
+    onOrder?: (order: ListOrder) => void
+  },
+) {
+  // (only a list has colours to choose)
+  // eslint-disable-next-line @typescript-eslint/no-unused-vars
+  const { onColors, onOrder, ...grid } = props
+  return props.tracker.list ? (
+    <ListTrackerCard {...props} />
+  ) : (
+    <GridTrackerCard {...grid} />
+  )
+}
+
+function GridTrackerCard({
   tracker,
   today,
   onChange,
@@ -837,7 +1404,7 @@ export function TrackerCard({
   today: string // YYYY-MM-DD
   onChange: (marks: Record<string, string>) => void
   // add an answer to its legend
-  onAddAnswer?: (label: string) => Promise<boolean>
+  onAddAnswer?: (label: string) => Promise<true | string>
   onEdit?: () => void
   onDelete?: () => void
   // the slideshow's arrows: one each side of the grid
@@ -885,8 +1452,11 @@ export function TrackerCard({
   async function addAnswer() {
     const label = adding?.trim()
     if (!label || !onAddAnswer) return setAdding(null)
-    if (await onAddAnswer(label)) setAdding(null)
-    else setError("Couldn't add that answer.")
+    const added = await onAddAnswer(label)
+    if (added === true) {
+      setAdding(null)
+      setError("")
+    } else setError(added)
   }
 
   async function mark(day: string, value: string | null) {
@@ -1411,15 +1981,29 @@ function useTrackerActions() {
   return {
     setMarks: (id: string, marks: Record<string, string>) =>
       set((all) => all.map((x) => (x.id === id ? { ...x, marks } : x))),
-    addAnswer: async (t: TrackerView, label: string) => {
+    // a list's chosen colours
+    setColors: (id: string, colors: Record<string, string>) =>
+      set((all) => all.map((x) => (x.id === id ? { ...x, colors } : x))),
+    setOrder: (id: string, order: ListOrder) =>
+      set((all) => all.map((x) => (x.id === id ? { ...x, order } : x))),
+    // true, or why it couldn't be added
+    addAnswer: async (
+      t: TrackerView,
+      label: string,
+    ): Promise<true | string> => {
+      if (t.legend.some((l) => l.label.toLowerCase() === label.toLowerCase()))
+        return `“${label}” is already one of its answers.`
+      if (t.legend.length >= 9)
+        return "A tracker can have up to 9 answers. For answers that rarely repeat, start a new tracker and choose List."
       const used = new Set(t.legend.map((l) => l.color))
       const color = PALETTE.find((c) => !used.has(c)) ?? PALETTE[0]
       const legend = cleanLegend([...t.legend, { label, color }])
-      if (legend.length === t.legend.length) return false // a repeat
-      const { ok } = await send(`/api/trackers/${t.id}`, "PATCH", { legend })
-      if (ok)
-        set((all) => all.map((x) => (x.id === t.id ? { ...x, legend } : x)))
-      return ok
+      const { ok, data } = await send(`/api/trackers/${t.id}`, "PATCH", {
+        legend,
+      })
+      if (!ok) return data?.error ?? "Couldn't add that answer. Try again."
+      set((all) => all.map((x) => (x.id === t.id ? { ...x, legend } : x)))
+      return true
     },
   }
 }
@@ -1430,17 +2014,6 @@ function useTrackerActions() {
 
 // the squares for a scale: each step (if there are few), or points spread
 // along it
-function scalePoints(scale: Scale) {
-  const steps = scale.step ? (scale.max - scale.min) / scale.step + 1 : 0
-  const n = steps && steps <= 11 ? Math.round(steps) : 7
-  return Array.from(
-    { length: n },
-    (_, i) =>
-      scaleValue(scale, scale.min + ((scale.max - scale.min) * i) / (n - 1)) ??
-      scale.min,
-  )
-}
-
 function Square({
   color,
   on,
@@ -1500,6 +2073,7 @@ export function TodayTrackers() {
   const answer = (t: TrackerView) => {
     const v = t.marks[today]
     if (v === undefined) return null
+    if (t.list) return v
     if (t.scale) {
       const n = scaleValue(t.scale, v)
       return n === null ? null : formatScale(t.scale, n)
@@ -1563,7 +2137,7 @@ export function TodayTrackers() {
                   <p className="truncate text-sm text-stone-200 group-hover:text-ink">
                     {t.name}
                   </p>
-                  {t.scale ? (
+                  {t.list ? null : t.scale ? (
                     <span className="flex shrink-0 items-center gap-1 text-xs text-stone-500">
                       {/* the number, exactly (any in range) */}
                       <input
@@ -1602,7 +2176,42 @@ export function TodayTrackers() {
                   aria-label={`${t.name}: today's answer`}
                   className="mt-2 flex flex-wrap items-center gap-1 pointer-coarse:gap-1.5"
                 >
-                  {t.scale ? (
+                  {t.list ? (
+                    // a list: today's answer, written in (saved on Enter
+                    // or when you click away)
+                    <input
+                      key={value ?? ""}
+                      defaultValue={value ?? ""}
+                      maxLength={LIST_MAX}
+                      placeholder="Today's answer…"
+                      aria-label={`${t.name}: today's answer`}
+                      onKeyDown={(e) =>
+                        e.key === "Enter" && e.currentTarget.blur()
+                      }
+                      onBlur={(e) => {
+                        const typed = e.currentTarget.value
+                          .replace(/\s+/g, " ")
+                          .trim()
+                        if (typed !== (value ?? "")) mark(t, typed || null)
+                      }}
+                      // today's answer in its colour (as in its year grid)
+                      style={
+                        value
+                          ? {
+                              background: tint(
+                                listColor(t.marks, value, t.colors),
+                                0.14,
+                              ),
+                              borderColor: tint(
+                                listColor(t.marks, value, t.colors),
+                                0.5,
+                              ),
+                            }
+                          : undefined
+                      }
+                      className="w-full rounded-md border border-white/10 bg-transparent px-2 py-1 text-xs text-stone-200 outline-none focus:border-white/30"
+                    />
+                  ) : t.scale ? (
                     <>
                       {scalePoints(t.scale).map((n) => (
                         <Square
@@ -1840,9 +2449,11 @@ export function Trackers({
             // days whose answer it still has (an answer, or a number on
             // the scale)
             const fits = (v: string) =>
-              changed.scale
-                ? scaleValue(changed.scale, v) !== null
-                : keys.has(v)
+              changed.list
+                ? v.trim() !== ""
+                : changed.scale
+                  ? scaleValue(changed.scale, v) !== null
+                  : keys.has(v)
             set((all) =>
               all.map((x) =>
                 x.id === tracker.id
@@ -1874,6 +2485,8 @@ export function Trackers({
           tracker={tracker}
           today={today}
           onChange={(marks) => actions.setMarks(tracker.id, marks)}
+          onColors={(colors) => actions.setColors(tracker.id, colors)}
+          onOrder={(order) => actions.setOrder(tracker.id, order)}
           onAddAnswer={(label) => actions.addAnswer(tracker, label)}
           onEdit={() => setForm(tracker.id)}
           nav={arrows}
@@ -1884,9 +2497,7 @@ export function Trackers({
       {trackers !== null && form === null && (
         <TrackerList
           trackers={list}
-          writingDays={
-            Object.values(days).filter((d) => d.entries > 0).length
-          }
+          writingDays={Object.values(days).filter((d) => d.entries > 0).length}
           current={tracker?.id ?? WRITING}
           onOpen={choose}
           onDelete={remove}

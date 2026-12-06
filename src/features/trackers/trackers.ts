@@ -6,12 +6,16 @@ import {
 } from "@/features/notes/services/ollama.service"
 import {
   cleanLegend,
+  cleanListAnswer,
   formatScale,
   PALETTE,
   parseLegend,
+  sameAnswer,
+  type ListOrder,
   scaleColors,
   scaleValue,
   storeLegend,
+  trackerAnswer,
   type LegendItem,
   type Scale,
 } from "@/features/trackers/legend"
@@ -27,15 +31,27 @@ export type TrackerView = {
   legend: LegendItem[]
   // a scale: any number in a range, instead of answers
   scale: Scale | null
-  // YYYY-MM-DD → legend key (or, for a scale, the number)
+  // a list: each day's answer is whatever you wrote (no set answers)
+  list: boolean
+  // a list's chosen colours ({ answer, as sameAnswer gives it: #rrggbb })
+  colors?: Record<string, string>
+  // a list's days: newest first, or by colour
+  order?: ListOrder
+  // YYYY-MM-DD → legend key (or, for a scale, the number; for a list, the
+  // text)
   marks: Record<string, string>
 }
 
-// what a tracker is answered with: set answers, or a scale
-export type TrackerKind = { legend: LegendItem[] } | { scale: Scale }
+// what a tracker is answered with: set answers, a scale, or anything you
+// write (a list)
+export type TrackerKind =
+  | { legend: LegendItem[] }
+  | { scale: Scale }
+  | { list: true }
 
 // whether a day's stored answer is one the tracker still has
 function fits(kind: TrackerKind, value: string) {
+  if ("list" in kind) return cleanListAnswer(value) !== null
   return "scale" in kind
     ? scaleValue(kind.scale, value) !== null
     : kind.legend.some((l) => l.key === value)
@@ -115,6 +131,64 @@ export async function updateTracker(
   return tracker
 }
 
+// Make a tracker a list: each answered day keeps its answer, as text (an
+// answer's name, or a scale's number with its unit). Nothing is cleared.
+export async function makeList(id: string) {
+  const tracker = await prisma.tracker.findUniqueOrThrow({
+    where: { id },
+    include: { marks: { select: { value: true } } },
+  })
+  const now = parseLegend(tracker.legend)
+  if (now.list) return
+  const remap: Record<string, string | null> = {}
+  for (const { value } of tracker.marks)
+    // (one it doesn't recognise stays as it was written: nothing is lost)
+    remap[value] = trackerAnswer(now, value)?.label ?? value
+  await updateTracker(id, { kind: { list: true }, remap })
+}
+
+// Choose the colour of one of a list's answers (every day with it), or
+// null to give it back its own. Gives the list's chosen colours.
+export async function setListColor(
+  id: string,
+  answer: string,
+  color: string | null,
+) {
+  const tracker = await prisma.tracker.findUniqueOrThrow({
+    where: { id },
+    select: { legend: true },
+  })
+  const now = parseLegend(tracker.legend)
+  if (!now.list)
+    throw new RangeError("Only a list's answers have colours to choose")
+  const key = sameAnswer(answer)
+  if (!key) throw new RangeError("Which answer?")
+  const colors = { ...now.colors }
+  if (color) colors[key] = color
+  else delete colors[key]
+  await prisma.tracker.update({
+    where: { id },
+    data: { legend: storeLegend({ list: true, colors, order: now.order }) },
+  })
+  return colors
+}
+
+// Keep a list's days newest first, or by colour
+export async function setListOrder(id: string, order: ListOrder) {
+  const tracker = await prisma.tracker.findUniqueOrThrow({
+    where: { id },
+    select: { legend: true },
+  })
+  const now = parseLegend(tracker.legend)
+  if (!now.list) throw new RangeError("Only a list can be sorted")
+  await prisma.tracker.update({
+    where: { id },
+    data: {
+      legend: storeLegend({ list: true, colors: now.colors, order }),
+    },
+  })
+}
+
 // Delete a tracker and its answers. Gives a token to undo it.
 export async function deleteTracker(id: string) {
   const tracker = await prisma.tracker.findUniqueOrThrow({
@@ -146,12 +220,17 @@ export async function setMark(
     where: { id: trackerId },
     select: { legend: true },
   })
-  const { scale } = parseLegend(tracker.legend)
-  if (scale) {
+  const { scale, list, legend } = parseLegend(tracker.legend)
+  if (list) {
+    const text = cleanListAnswer(value)
+    if (!text) throw new RangeError("Write something for that day")
+    value = text
+  } else if (scale) {
     const n = scaleValue(scale, value)
     if (n === null) throw new RangeError("Not a number on this scale")
     value = String(n)
-  }
+  } else if (!legend.some((l) => l.key === value))
+    throw new RangeError("Not one of this tracker's answers")
   await prisma.trackerMark.upsert({
     where: { trackerId_day: { trackerId, day } },
     create: { trackerId, day, value },
@@ -210,6 +289,7 @@ export async function trackerContext({
       const scale = t.scale
       const label = new Map(t.legend.map((l) => [l.key, l.label]))
       const answer = (value: string) => {
+        if (t.list) return value
         if (!scale) return label.get(value)
         const n = scaleValue(scale, value)
         return n === null ? undefined : formatScale(scale, n)
@@ -221,9 +301,11 @@ export async function trackerContext({
       if (!days.length) return ""
       const ends = (n: number, end: { label: string }) =>
         `${formatScale(scale!, n)}${end.label ? ` = ${end.label}` : ""}`
-      const about = scale
-        ? `a number from ${ends(scale.min, scale.low)} to ${ends(scale.max, scale.high)}`
-        : `answers: ${t.legend.map((l) => l.label).join(", ")}`
+      const about = t.list
+        ? "written in each day"
+        : scale
+          ? `a number from ${ends(scale.min, scale.low)} to ${ends(scale.max, scale.high)}`
+          : `answers: ${t.legend.map((l) => l.label).join(", ")}`
       return `"${t.name}" (${about})\n${days
         .map(([day, value]) => `${day}: ${answer(value)}`)
         .join("; ")}`

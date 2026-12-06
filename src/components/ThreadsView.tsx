@@ -5,9 +5,11 @@ import { useRouter, useSearchParams } from "next/navigation"
 import { useEffect, useMemo, useState } from "react"
 import Link from "next/link"
 import { EmbedMissingButton } from "@/components/EmbedMissingButton"
+import { ThreadSummary } from "@/components/ThreadSummary"
 import { ThreadTitle } from "@/components/ThreadTitle"
 import { HighlightKind } from "@/components/HighlightKind"
 import { RemoveFromThreadButton } from "@/components/RemoveFromThreadButton"
+import { SwipeToRemove } from "@/components/SwipeToRemove"
 import { AddHighlightToThread } from "@/components/AddHighlightToThread"
 import { AddThoughtToThread } from "@/components/AddThoughtToThread"
 import { RemoveThreadButton } from "@/components/RemoveThreadButton"
@@ -384,6 +386,9 @@ export function ThreadsView({
                   fallback={opening(thread)}
                   shareAs={thread.id}
                 />
+                <ThreadSummary
+                  memberIds={thread.members.map((m) => m.id)}
+                />
                 <div className="mb-5 mt-2 flex flex-wrap items-center justify-between gap-2">
                   <span className="flex flex-wrap items-center gap-2">
                     <ThreadCategory
@@ -454,42 +459,50 @@ export function ThreadsView({
                           aria-hidden
                           className={`absolute -left-[29px] top-1.5 h-2.5 w-2.5 rounded-full border-2 border-ember ${fresh ? "bg-ember shadow-[0_0_8px_var(--color-ember)]" : "bg-[#161617]"}`}
                         />
-                        <p className="flex flex-wrap items-center gap-x-2 font-mono text-[11px] uppercase tracking-widest text-stone-500">
-                          {member.kind && (
-                            <HighlightKind category={member.kind} />
-                          )}
-                          {fresh && <span className="text-ember">New ·</span>}
-                          {fullDate(member.date)}
-                          {i > 0 && gap && (
-                            <span className="text-stone-600">
-                              {" "}
-                              · {gap} later
-                            </span>
-                          )}
-                          <span className="ml-auto flex items-center gap-1 normal-case tracking-normal">
-                            {/* the question a question's thread is about stays */}
-                            {!(thread.kind === "qa" && i === 0) && (
-                              <RemoveFromThreadButton
-                                item={member.id}
-                                thread={refOf(thread)}
-                              />
-                            )}
-                          </span>
-                        </p>
-                        <Link
-                          href={fromThread(
-                            member.href ??
-                              `/notes/${member.noteId}?h=${member.id}#h-${member.id}`,
-                            thread.id,
-                            match && match in MATCH ? match : null,
-                          )}
-                          className="mt-1.5 block font-serif text-lg leading-snug text-stone-200 hover:text-ink"
+                        {/* swipe left (or drag) to show a bin that takes
+                            it out of the thread */}
+                        <SwipeToRemove
+                          item={member.id}
+                          thread={refOf(thread)}
+                          disabled={thread.kind === "qa" && i === 0}
                         >
-                          “{member.quote}”
-                        </Link>
-                        <p className="mt-1 text-xs text-stone-500">
-                          from <EntryTitle title={member.noteTitle} />
-                        </p>
+                          <p className="flex flex-wrap items-center gap-x-2 font-mono text-[11px] uppercase tracking-widest text-stone-500">
+                            {member.kind && (
+                              <HighlightKind category={member.kind} />
+                            )}
+                            {fresh && <span className="text-ember">New ·</span>}
+                            {fullDate(member.date)}
+                            {i > 0 && gap && (
+                              <span className="text-stone-600">
+                                {" "}
+                                · {gap} later
+                              </span>
+                            )}
+                            <span className="ml-auto flex items-center gap-1 normal-case tracking-normal">
+                              {/* the question a question's thread is about stays */}
+                              {!(thread.kind === "qa" && i === 0) && (
+                                <RemoveFromThreadButton
+                                  item={member.id}
+                                  thread={refOf(thread)}
+                                />
+                              )}
+                            </span>
+                          </p>
+                          <Link
+                            href={fromThread(
+                              member.href ??
+                                `/notes/${member.noteId}?h=${member.id}#h-${member.id}`,
+                              thread.id,
+                              match && match in MATCH ? match : null,
+                            )}
+                            className="mt-1.5 block font-serif text-lg leading-snug text-stone-200 hover:text-ink"
+                          >
+                            “{member.quote}”
+                          </Link>
+                          <p className="mt-1 text-xs text-stone-500">
+                            from <EntryTitle title={member.noteTitle} />
+                          </p>
+                        </SwipeToRemove>
                       </li>
                     )
                   })}

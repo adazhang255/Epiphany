@@ -902,7 +902,11 @@ function TrackerPills({
             <span className="max-w-[7rem] truncate text-stone-400 sm:max-w-[10rem]">
               {tracker.name}
             </span>
-            <span className="shrink-0 font-medium text-stone-100">
+            {/* (a list's answer is whatever was written: cut short, in
+                full on hover) */}
+            <span
+              className={`font-medium text-stone-100 ${tracker.list ? "min-w-0 max-w-[12rem] truncate" : "shrink-0"}`}
+            >
               {answer.label}
             </span>
           </Link>

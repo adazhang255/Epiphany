@@ -288,11 +288,84 @@ export function scaleGradient(scale: Scale) {
 
 // A day's answer to a tracker, as shown: its label and colour (an answer's,
 // or the number on a scale); null if it has none, or none that fits.
+// ---- a list: whatever you write each day ----------------------------------
+// ("What did I read?", "Who did I see?"): no set answers to pick from, so
+// nothing has to repeat. Each day's answer is its own short text.
+
+export const LIST_COLOR = "#e8c27a"
+export const LIST_MAX = 200
+
+// The same answer, case and punctuation aside ("The Overstory" and "the
+// overstory!" are one answer)
+export const sameAnswer = (text: string) =>
+  text
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}]+/gu, " ")
+    .trim()
+
+// A list's colours: each different answer its own, in the order you first
+// wrote them, each a wide step round the colour wheel from the one before
+// (so answers near each other in time look clearly different). The same
+// answer is always the same colour: in the year grid, the list, the
+// notebook and on the home page.
+const listColorCache = new WeakMap<object, Map<string, string>>()
+export function listColors(marks: Record<string, string>) {
+  const cached = listColorCache.get(marks)
+  if (cached) return cached
+  const colors = new Map<string, string>()
+  for (const [, text] of Object.entries(marks).sort((a, b) =>
+    a[0] < b[0] ? -1 : 1,
+  )) {
+    const key = sameAnswer(text)
+    if (!colors.has(key))
+      colors.set(key, hueColor(Math.round((30 + colors.size * 137.5) % 360)))
+  }
+  listColorCache.set(marks, colors)
+  return colors
+}
+
+// one answer's colour in a list: the one you chose for it, if you did;
+// otherwise its own (one not written yet: the next one's)
+export function listColor(
+  marks: Record<string, string>,
+  text: string,
+  chosen?: Record<string, string>,
+) {
+  const colors = listColors(marks)
+  const key = sameAnswer(text)
+  return (
+    chosen?.[key] ??
+    colors.get(key) ??
+    hueColor(Math.round((30 + colors.size * 137.5) % 360))
+  )
+}
+
+// a day's written answer, tidied (null if there's nothing to it)
+export function cleanListAnswer(value: unknown) {
+  const text = String(value ?? "")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, LIST_MAX)
+  return text || null
+}
+
 export function trackerAnswer(
-  tracker: { legend: LegendItem[]; scale: Scale | null },
+  tracker: {
+    legend: LegendItem[]
+    scale: Scale | null
+    list?: boolean
+    marks?: Record<string, string>
+    colors?: Record<string, string>
+  },
   value: string | undefined,
 ): { key: string | null; label: string; color: string } | null {
   if (value === undefined) return null
+  if (tracker.list)
+    return {
+      key: null,
+      label: value,
+      color: listColor(tracker.marks ?? {}, value, tracker.colors),
+    }
   const scale = tracker.scale
   if (!scale) {
     const l = tracker.legend.find((x) => x.key === value)
@@ -304,27 +377,79 @@ export function trackerAnswer(
     : { key: null, label: formatScale(scale, n), color: scaleColor(scale, n) }
 }
 
-// What a tracker's stored `legend` holds: its answers (a list), or its scale
-// ({ scale }).
+// a list's days: newest first, or by colour
+export type ListOrder = "date" | "color"
+
+// a colour as #rrggbb, or null if it isn't one
+export const cleanColor = (value: unknown) =>
+  typeof value === "string" && /^#[0-9a-f]{6}$/i.test(value)
+    ? value.toLowerCase()
+    : null
+
+// a list's chosen colours ({ answer, as sameAnswer gives it: #rrggbb })
+export function cleanListColors(raw: unknown): Record<string, string> {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return {}
+  const out: Record<string, string> = {}
+  for (const [answer, color] of Object.entries(raw).slice(0, 500)) {
+    const key = sameAnswer(answer)
+    const c = cleanColor(color)
+    if (key && c) out[key] = c
+  }
+  return out
+}
+
+// What a tracker's stored `legend` holds: its answers (an array), its scale
+// ({ scale }), or that it's a list ({ list: true, colors?, order? }: the
+// colours you chose for some of its answers, and "color" if you sort its
+// days by colour; the colours
+// you chose for some of its answers).
 export function parseLegend(json: string): {
   legend: LegendItem[]
   scale: Scale | null
+  list: boolean
+  colors?: Record<string, string>
+  order?: ListOrder
 } {
   try {
     const raw = JSON.parse(json)
     if (raw && !Array.isArray(raw) && typeof raw === "object") {
+      if ((raw as { list?: unknown }).list === true)
+        return {
+          legend: [],
+          scale: null,
+          list: true,
+          colors: cleanListColors((raw as { colors?: unknown }).colors),
+          order:
+            (raw as { order?: unknown }).order === "color" ? "color" : "date",
+        }
       const scale = cleanScale((raw as { scale?: unknown }).scale)
-      if (scale) return { legend: [], scale }
+      if (scale) return { legend: [], scale, list: false }
     }
-    return { legend: cleanLegend(raw), scale: null }
+    return { legend: cleanLegend(raw), scale: null, list: false }
   } catch {
-    return { legend: [], scale: null }
+    return { legend: [], scale: null, list: false }
   }
 }
 
 export const storeLegend = (
-  kind: { legend: LegendItem[] } | { scale: Scale },
-) => JSON.stringify("scale" in kind ? { scale: kind.scale } : kind.legend)
+  kind:
+    | { legend: LegendItem[] }
+    | { scale: Scale }
+    | { list: true; colors?: Record<string, string>; order?: ListOrder },
+) =>
+  JSON.stringify(
+    "list" in kind
+      ? {
+          list: true,
+          ...(kind.colors && Object.keys(kind.colors).length
+            ? { colors: kind.colors }
+            : {}),
+          ...(kind.order === "color" ? { order: "color" } : {}),
+        }
+      : "scale" in kind
+        ? { scale: kind.scale }
+        : kind.legend,
+  )
 
 // ---- turning a scale into answers ------------------------------------------
 // Each answer stands for some of the scale's numbers: one number each (a
@@ -347,6 +472,22 @@ function steps(scale: Scale) {
     { length: n },
     (_, i) => scaleValue(scale, scale.min + i * scale.step) ?? scale.min,
   )
+}
+
+// the quick picks for a scale (the coloured squares to answer with): each
+// step if there are 11 or fewer, otherwise 7 spread across it. Whole-number
+// ends give whole-number picks (1, 3, 4, 6…, not 2.5).
+export function scalePoints(scale: Scale) {
+  const span = scale.max - scale.min
+  const whole = Number.isInteger(scale.min) && Number.isInteger(scale.max)
+  const steps = scale.step ? span / scale.step + 1 : 0
+  const each = Boolean(steps && steps <= 11)
+  const n = each ? Math.round(steps) : whole && span + 1 <= 11 ? span + 1 : 7
+  const points = Array.from({ length: n }, (_, i) => {
+    const at = scale.min + (span * i) / (n - 1)
+    return scaleValue(scale, whole && !each ? Math.round(at) : at) ?? scale.min
+  })
+  return [...new Set(points)]
 }
 
 // how many answers a scale can become: one per step, if it has 9 or fewer
@@ -377,9 +518,17 @@ export function groupScale(scale: Scale, count: number): ScaleGroup[] {
       groups.push({ from, to, closed: true, label: label(from, to) })
     }
   } else {
-    // any number: equal stretches, each up to (not including) the next
-    const edge = (i: number) =>
-      Number((scale.min + ((scale.max - scale.min) * i) / k).toFixed(2))
+    // any number: equal stretches, each up to (not including) the next.
+    // Whole-number ends give whole-number edges (1–4, 4–6, 6–8, 8–10, not
+    // 1–3.25…), as long as there are enough whole numbers to go round.
+    const whole =
+      Number.isInteger(scale.min) &&
+      Number.isInteger(scale.max) &&
+      scale.max - scale.min >= k
+    const edge = (i: number) => {
+      const at = scale.min + ((scale.max - scale.min) * i) / k
+      return whole ? Math.round(at) : Number(at.toFixed(2))
+    }
     for (let i = 0; i < k; i++) {
       const from = edge(i)
       const to = edge(i + 1)

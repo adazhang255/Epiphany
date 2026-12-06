@@ -4,7 +4,8 @@ import { createTracker, listTrackers } from "@/features/trackers/trackers"
 
 // Trackers (day-by-day questions you answer yourself, on Stats → Trackers):
 //   GET                    → { trackers } (null: run `npm run db:push` once)
-//   POST { name, legend } or { name, scale } → the new tracker
+//   POST { name, legend }, { name, scale } or { name, list: true } → the
+//                          new tracker
 export async function GET() {
   return NextResponse.json(
     { trackers: await listTrackers() },
@@ -24,6 +25,17 @@ export async function POST(req: Request) {
       { error: "A scale needs a lowest number below its highest." },
       { status: 400 },
     )
+  // a list: written in each day, no set answers
+  if (body?.list === true) {
+    try {
+      return NextResponse.json(await createTracker(name, { list: true }))
+    } catch {
+      return NextResponse.json(
+        { error: "Trackers aren't set up yet: run `npm run db:push` once." },
+        { status: 503 },
+      )
+    }
+  }
   if (!scale && legend.length < 2)
     return NextResponse.json(
       { error: "Give it a question and at least two answers." },
