@@ -24,8 +24,7 @@ import { DayHeatmap } from "@/components/DayHeatmap"
 import { writingDays } from "@/features/insights/writingDays"
 import { getInsightsDataset } from "@/features/insights/dataset"
 import { categoryColor, categoryGlyph } from "@/features/notes/lib/topics"
-import { milestones } from "@/features/insights/milestones"
-import { Milestones } from "@/components/Milestones"
+import { tint } from "@/features/notes/lib/ranges"
 
 export const dynamic = "force-dynamic"
 
@@ -56,18 +55,31 @@ export default async function StatsPage() {
   const topCategory = [...categoryTotals.entries()].sort(
     (a, b) => b[1] - a[1],
   )[0]?.[0]
+  // each its own colour (the tracker palette's)
   const tiles = [
-    { label: "Entries", value: notes.length },
+    { label: "Entries", value: notes.length, color: "#e8c27a" },
     {
       label: "Highlights",
       value: notes.reduce((n, note) => n + note.quotes.length, 0),
+      color: "#e87a8c",
     },
-    { label: "Days written", value: Object.keys(days).length },
+    {
+      label: "Days written",
+      value: Object.keys(days).length,
+      color: "#7ae8b4",
+    },
     {
       label: "Words",
       value: notes.reduce((n, note) => n + note.words, 0).toLocaleString(),
+      color: "#7aa2e8",
     },
   ]
+  const top = topCategory ? categoryColor(topCategory) : "#b47ae8"
+  // a tile in its colour: tinted, with a glow in the corner
+  const tileStyle = (color: string) => ({
+    background: `radial-gradient(120% 90% at 0% 0%, ${tint(color, 0.22)}, ${tint(color, 0.06)} 60%, transparent), ${tint(color, 0.04)}`,
+    borderColor: tint(color, 0.35),
+  })
   const unanalyzed = notes.filter((n) => n.topics.length === 0).map((n) => n.id)
 
   return (
@@ -83,28 +95,47 @@ export default async function StatsPage() {
           </h1>
         </header>
 
-        <dl className="grid grid-cols-2 gap-3 sm:grid-cols-5">
+        <dl className="grid grid-cols-2 gap-4 md:grid-cols-3 xl:grid-cols-5">
           {tiles.map((tile) => (
             <div
               key={tile.label}
-              className="rounded-xl border border-white/[0.07] bg-panel p-4"
+              className="flex min-h-36 flex-col justify-between rounded-2xl border p-5 sm:p-6"
+              style={tileStyle(tile.color)}
             >
-              <dt className="text-xs text-stone-500">{tile.label}</dt>
-              <dd className="mt-1 font-serif text-3xl text-ink">
+              <dt
+                className="flex items-center gap-2 font-mono text-[11px] uppercase tracking-widest"
+                style={{ color: tile.color }}
+              >
+                <span
+                  aria-hidden
+                  className="h-2.5 w-2.5 rounded-full"
+                  style={{ background: tile.color }}
+                />
+                {tile.label}
+              </dt>
+              <dd className="mt-4 font-serif text-4xl leading-none text-ink sm:text-5xl">
                 {tile.value}
               </dd>
             </div>
           ))}
-          <div className="col-span-2 rounded-xl border border-white/[0.07] bg-panel p-4 sm:col-span-1">
-            <dt className="text-xs text-stone-500">Most common highlight</dt>
-            <dd className="mt-2 flex items-center gap-2 font-serif text-xl text-ink">
+          <div
+            className="col-span-2 flex min-h-36 flex-col justify-between rounded-2xl border p-5 sm:p-6 md:col-span-1"
+            style={tileStyle(top)}
+          >
+            <dt
+              className="flex items-center gap-2 font-mono text-[11px] uppercase tracking-widest"
+              style={{ color: top }}
+            >
+              <span
+                aria-hidden
+                className="h-2.5 w-2.5 rounded-full"
+                style={{ background: top }}
+              />
+              Most common highlight
+            </dt>
+            <dd className="mt-4 flex items-center gap-2 font-serif text-3xl leading-none text-ink">
               {topCategory ? (
                 <>
-                  <span
-                    aria-hidden
-                    className="h-3 w-3 rounded-sm"
-                    style={{ background: categoryColor(topCategory) }}
-                  />
                   {categoryGlyph(topCategory)} {topCategory}
                 </>
               ) : (
@@ -113,15 +144,6 @@ export default async function StatsPage() {
             </dd>
           </div>
         </dl>
-
-        {/* about you as the writer: not on the public site */}
-        {!PUBLIC_SITE && (
-          <Milestones
-            list={milestones(
-              notes.map((n) => ({ date: new Date(n.date), words: n.words })),
-            )}
-          />
-        )}
 
         <div className="space-y-3">
           <AnalyzeAllButton noteIds={unanalyzed} />

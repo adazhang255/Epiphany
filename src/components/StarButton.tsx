@@ -25,6 +25,17 @@ export function StarButton({
   const [starred, setStarred] = useState(initial)
   async function toggle() {
     const next = !starred
+    // a one-highlight thread is kept only while it's starred
+    if (
+      thread &&
+      !next &&
+      thread.kind !== "qa" &&
+      thread.memberIds.length < 2 &&
+      !window.confirm(
+        "This thread has one highlight, so taking its star off takes it apart (the highlight stays). Go ahead?",
+      )
+    )
+      return
     setStarred(next)
     const url = thread
       ? "/api/threads/star"

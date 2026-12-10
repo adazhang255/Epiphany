@@ -9,6 +9,7 @@ import { knownTitle } from "@/features/threads/titles"
 import { parseThread } from "@/features/threads/field"
 import { cachedPairs } from "@/features/threads/pairCache"
 import { addedAt } from "@/features/threads/grew"
+import { getStarred, THREAD_STARS } from "@/features/notes/stars"
 
 // Every thread on the Threads page, from three sources:
 //   - "pinned": passages you put in a thread (their `thread` is that id)
@@ -131,10 +132,22 @@ export async function getThreadsAt<L extends MatchLevel>(levels: L[]) {
   for (const r of rows) pin(r.thread, fromQuote(r))
   for (const q of questions) if (!highlighted(q)) pin(q.thread, fromQuestion(q))
 
+  // A thread needs two passages, unless you starred it. One of yours down
+  // to its last passage (and not starred) isn't a thread: that passage is
+  // grouped automatically like any other.
+  const starred = new Set(await getStarred(THREAD_STARS))
+  const lone: ThreadQuote[] = []
+  for (const [id, members] of pinned)
+    if (members.length < 2 && !starred.has(id)) {
+      lone.push(...members)
+      pinned.delete(id)
+    }
+
   // everything else, by similarity
   const free = [
     ...rows.filter((r) => !r.thread).map(fromQuote),
     ...questions.filter((q) => !q.thread && !highlighted(q)).map(fromQuestion),
+    ...lone,
   ].filter((m) => hasEmbedding.has(m.id))
   const pairs = await cachedPairs(free)
 
@@ -142,23 +155,20 @@ export async function getThreadsAt<L extends MatchLevel>(levels: L[]) {
     t.members.map((m) => m.id).filter((id) => !id.startsWith("q-"))
   // the same at every level: threads you arranged, and questions' answers
   const arranged: ThreadView[] = [
-    ...[...pinned]
-      // (shown from its first passage: a thread you just started is there
-      // to add to, and taking passages out never makes one disappear)
-      .map(([id, members]) => {
-        const t: Thread = {
-          id,
-          label: null,
-          members: members.sort((a, b) => a.date.getTime() - b.date.getTime()),
-        }
-        const name = names.get(id)
-        return {
-          ...t,
-          kind: "pinned" as const,
-          title: name ?? knownTitle(ids(t)),
-          named: Boolean(name),
-        }
-      }),
+    ...[...pinned].map(([id, members]) => {
+      const t: Thread = {
+        id,
+        label: null,
+        members: members.sort((a, b) => a.date.getTime() - b.date.getTime()),
+      }
+      const name = names.get(id)
+      return {
+        ...t,
+        kind: "pinned" as const,
+        title: name ?? knownTitle(ids(t)),
+        named: Boolean(name),
+      }
+    }),
     ...questions
       .filter((q) => q.replies.length > 0)
       .map((q) => ({

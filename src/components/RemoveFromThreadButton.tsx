@@ -45,7 +45,12 @@ export function useRemoveFromThread(item: string, thread: ThreadRef) {
     const data = await res.json().catch(() => null)
     // keep the page's order as it is (the thread may have a new id now)
     holdOrder(thread.id, data?.thread)
-    showUndo({ label: "Removed from the thread", token: data?.undo })
+    showUndo({
+      label: data?.apart
+        ? "Removed: one highlight was left, so the thread came apart"
+        : "Removed from the thread",
+      token: data?.undo,
+    })
     router.refresh()
     return true
   }
@@ -101,7 +106,9 @@ function RemoveFromThreadButtonInner({
             {error ??
               (thread.kind === "qa"
                 ? "Are you sure this isn't an answer to the question?"
-                : "Are you sure you want to remove this from the thread?")}
+                : thread.memberIds.length <= 2
+                  ? "This leaves one highlight, so the thread comes apart (unless it's starred). Remove it?"
+                  : "Are you sure you want to remove this from the thread?")}
           </span>
           <button
             type="button"

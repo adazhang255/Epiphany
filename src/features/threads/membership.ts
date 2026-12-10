@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto"
 import { prisma } from "@/lib/prisma"
 import type { Prisma } from "@/generated/prisma/client"
 import { parseThread, threadField } from "@/features/threads/field"
+import { getStarred, THREAD_STARS } from "@/features/notes/stars"
 
 // Changing which thread a passage is in, stored on the passage itself:
 // Quote.thread / Question.thread (see field.ts: null = automatic, "t-…" = a
@@ -153,18 +154,41 @@ export async function removeFromThread(item: string, thread: ThreadRef) {
     return { restore, thread: thread.id }
   }
   if (thread.kind === "pinned") {
-    const restore = await keepThreading(byIds([item]))
+    const match = {
+      OR: [{ thread: thread.id }, { thread: { startsWith: `${thread.id}::` } }],
+    }
+    const restore = await keepThreading({ quotes: match, questions: match })
     await setThread([item], "none")
-    return { restore, thread: thread.id }
+    return { restore, thread: thread.id, apart: await apartIfLone(thread.id) }
   }
+  // an automatic one: the rest kept together as yours (if there are two or
+  // more; one left over just goes back to being grouped automatically)
+  const rest = thread.memberIds.filter((m) => m !== item)
   const restore = await keepThreading(byIds(thread.memberIds))
-  const id = `t-${randomUUID()}`
-  await setThread(
-    thread.memberIds.filter((m) => m !== item),
-    id,
-  )
+  const id = rest.length >= 2 ? `t-${randomUUID()}` : null
+  if (id) await setThread(rest, id)
   await setThread([item], "none")
-  return { restore, thread: id }
+  return { restore, thread: id ?? thread.id, apart: !id }
+}
+
+// A thread needs two passages, unless it's starred: one of yours down to
+// one passage (and not starred) comes apart, the passage going back to the
+// automatic grouping. Gives whether it did.
+export async function apartIfLone(id: string) {
+  const match = {
+    OR: [{ thread: id }, { thread: { startsWith: `${id}::` } }],
+  }
+  const [quotes, questions] = await Promise.all([
+    prisma.quote.count({ where: match }),
+    prisma.question.count({ where: match }),
+  ])
+  if (quotes + questions >= 2) return false
+  if ((await getStarred(THREAD_STARS)).includes(id)) return false
+  await prisma.$transaction([
+    prisma.quote.updateMany({ where: match, data: { thread: null } }),
+    prisma.question.updateMany({ where: match, data: { thread: null } }),
+  ])
+  return true
 }
 
 // Take a whole thread apart. Its passages are left out of threads (so the

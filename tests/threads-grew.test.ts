@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest"
-import { addedAt, grownThreads } from "@/features/threads/grew"
+import { addedAt, grownThreads, newThreads } from "@/features/threads/grew"
 
 const d = (s: string) => new Date(s)
 
@@ -42,5 +42,39 @@ describe("grownThreads", () => {
       since,
     )
     expect(grown.get("a")).toEqual(["2"])
+  })
+})
+
+describe("newThreads", () => {
+  const since = d("2026-05-10").getTime()
+  const m = (id: string, at: string) => ({ id, addedAt: d(at) })
+  it("finds threads the app found since, made only of new passages", () => {
+    const fresh = newThreads(
+      [
+        {
+          id: "new",
+          kind: "auto",
+          members: [m("a", "2026-05-11"), m("b", "2026-05-12")],
+        },
+        {
+          id: "grew",
+          kind: "auto",
+          members: [m("c", "2026-05-01"), m("d", "2026-05-12")],
+        },
+        {
+          id: "old",
+          kind: "auto",
+          members: [m("e", "2026-05-01"), m("f", "2026-05-02")],
+        },
+        // one you started yourself: you already know about it
+        {
+          id: "mine",
+          kind: "pinned",
+          members: [m("g", "2026-05-11"), m("h", "2026-05-12")],
+        },
+      ],
+      since,
+    )
+    expect([...fresh]).toEqual(["new"])
   })
 })

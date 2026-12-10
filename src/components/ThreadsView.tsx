@@ -40,7 +40,7 @@ import {
 } from "@/features/notes/lib/topics"
 import { fromThread } from "@/components/BackLink"
 import { PUBLIC_SITE } from "@/lib/site-mode"
-import { grownThreads } from "@/features/threads/grew"
+import { grownThreads, newThreads } from "@/features/threads/grew"
 import { lastSeen, markSeen } from "@/components/threadsSeen"
 
 // a thread's opening words, until it has a title
@@ -100,6 +100,11 @@ export function ThreadsView({
   }, [])
   const grown = useMemo(
     () => (since ? grownThreads(all, since) : new Map<string, string[]>()),
+    [all, since],
+  )
+  // threads that weren't there last time you looked
+  const fresh = useMemo(
+    () => (since ? newThreads(all, since) : new Set<string>()),
     [all, since],
   )
   // finding a thread: by its title, its passages' words or their entries'
@@ -352,7 +357,8 @@ export function ThreadsView({
                 key={thread.id}
                 id={`thread-${thread.id}`}
                 data-thread={thread.id}
-                className="group/thread relative scroll-mt-32 rounded-2xl border border-white/[0.07] bg-panel p-6 pr-14 sm:scroll-mt-36 lg:scroll-mt-20"
+                // a new thread: edged in ember, so it stands out
+                className={`group/thread relative scroll-mt-32 rounded-2xl border bg-panel p-6 pr-14 sm:scroll-mt-36 lg:scroll-mt-20 ${fresh.has(thread.id) ? "border-ember/60 shadow-[0_0_24px_-8px] shadow-ember/40" : "border-white/[0.07]"}`}
               >
                 {/* a favourite? top right (stays once starred) */}
                 {!PUBLIC_SITE && (
@@ -386,9 +392,7 @@ export function ThreadsView({
                   fallback={opening(thread)}
                   shareAs={thread.id}
                 />
-                <ThreadSummary
-                  memberIds={thread.members.map((m) => m.id)}
-                />
+                <ThreadSummary memberIds={thread.members.map((m) => m.id)} />
                 <div className="mb-5 mt-2 flex flex-wrap items-center justify-between gap-2">
                   <span className="flex flex-wrap items-center gap-2">
                     <ThreadCategory
@@ -432,6 +436,15 @@ export function ThreadsView({
                     />
                   </span>
                   <span className="flex items-center gap-2 font-mono text-[11px] uppercase tracking-widest text-stone-500">
+                    {fresh.has(thread.id) && (
+                      <span className="flex items-center gap-1.5 rounded-full bg-ember px-2 py-0.5 font-bold text-stone-950">
+                        <span
+                          aria-hidden
+                          className="h-1.5 w-1.5 animate-pulse rounded-full bg-stone-950"
+                        />
+                        new thread
+                      </span>
+                    )}
                     {grown.has(thread.id) && (
                       <span className="rounded-full bg-ember/15 px-2 py-0.5 text-ember">
                         grew +{grown.get(thread.id)!.length}

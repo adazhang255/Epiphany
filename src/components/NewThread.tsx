@@ -94,7 +94,8 @@ function NewThreadInner() {
           Cancel
         </button>
         <span className="text-stone-600">
-          ⌘↵ to start · the thought is saved as a new entry, dated now
+          ⌘↵ to start · the thought is saved as a new entry, dated now · starred
+          until it has a second thought
         </span>
         {error && <span className="text-rose-300">{error}</span>}
       </div>

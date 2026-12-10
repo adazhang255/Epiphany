@@ -23,8 +23,10 @@ export async function POST(req: Request) {
   revalidatePath("/threads")
   return Response.json({
     ok: true,
-    // the thread's id now (an automatic one becomes yours)
+    // the thread's id now (an automatic one becomes yours), and whether it
+    // came apart (one passage left, not starred)
     thread: removed.thread,
+    apart: removed.apart ?? false,
     undo: offerUndo("Removed from the thread", removed.restore),
   })
 }

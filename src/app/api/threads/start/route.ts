@@ -2,6 +2,7 @@ import { revalidatePath } from "next/cache"
 import { prisma } from "@/lib/prisma"
 import { cleanThreadName } from "@/features/threads/field"
 import { startThread } from "@/features/threads/membership"
+import { setStarred, THREAD_STARS } from "@/features/notes/stars"
 
 // Start a thread from highlights (or questions, "q-" + id): { items, name }
 // (or { item, name } for one).
@@ -41,6 +42,9 @@ export async function POST(req: Request) {
     )
   }
   const thread = await startThread(items, name)
+  // one passage is a thread only while it's starred: starting one from a
+  // single highlight stars it, so it's kept until it grows
+  if (items.length < 2) await setStarred(thread, true, THREAD_STARS)
   revalidatePath("/threads")
   return Response.json({ ok: true, thread })
 }

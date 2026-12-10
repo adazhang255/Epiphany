@@ -65,7 +65,10 @@ export function StartThreadForm({
   if (started)
     return (
       <span className="block px-1 py-1 text-stone-300">
-        Started “{name.trim()}”.{" "}
+        Started “{name.trim()}”
+        {items.length < 2 &&
+          " (starred, so it's kept until it has a second highlight)"}
+        .{" "}
         <Link
           href={`/threads#thread-${started}`}
           className="text-ember underline hover:text-ink"
@@ -102,6 +105,12 @@ export function StartThreadForm({
           {busy ? "…" : "Start"}
         </button>
       </span>
+      {items.length < 2 && (
+        <span className="mt-1 block px-1 text-[11px] text-stone-500">
+          A thread needs two highlights, unless it&apos;s starred: this one
+          starts starred.
+        </span>
+      )}
       {error && <span className="mt-1 block px-1 text-rose-300">{error}</span>}
     </span>
   )

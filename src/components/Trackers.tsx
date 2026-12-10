@@ -975,15 +975,33 @@ function ListTrackerCard({
   ].sort((a, b) => b - a)
   const [year, setYear] = useState(Number(thisYear))
   const weeks = useMemo(() => buildYear(year), [year])
-  // the days by colour: hue round the wheel (grey last), the same answer
-  // together, then newest first (days is already newest first)
-  const byColor = (() => {
-    const at = (v: string) => colorHue(listColor(marks, v, chosen))
-    return days
-      .map((day, i) => ({ day, i, hue: at(day[1]), key: sameAnswer(day[1]) }))
-      .sort((a, b) => a.hue - b.hue || a.key.localeCompare(b.key) || a.i - b.i)
-      .map((x) => x.day)
+  // each answer once, with every day it was given (newest first), in the
+  // list's order: by its latest day, or round the colour wheel (grey last)
+  const answers = (() => {
+    const byKey = new Map<
+      string,
+      { key: string; text: string; days: string[] }
+    >()
+    for (const [d, v] of days) {
+      const key = sameAnswer(v)
+      const a = byKey.get(key)
+      if (a) a.days.push(d)
+      // (shown as you last wrote it)
+      else byKey.set(key, { key, text: v, days: [d] })
+    }
+    const list = [...byKey.values()]
+    if (order !== "color") return list
+    const hue = (t: string) => colorHue(listColor(marks, t, chosen))
+    return list
+      .map((a, i) => ({ a, i, hue: hue(a.text) }))
+      .sort((x, y) => x.hue - y.hue || x.i - y.i)
+      .map((x) => x.a)
   })()
+  // the answer pointed at in the list: its days lit in the grid
+  const [hoverAnswer, setHoverAnswer] = useState<string | null>(null)
+  // answers whose every day is shown (past the first few)
+  const [allDays, setAllDays] = useState<Set<string>>(new Set())
+  const FEW_DAYS = 8
 
   // pick a day to write (or change) its answer
   function pick(d: string) {
@@ -1014,6 +1032,33 @@ function ListTrackerCard({
     if (!ok) {
       onChange(before)
       setError(data?.error ?? "Couldn't save that day. Try again.")
+    } else setError("")
+  }
+
+  // the same answer on several days at once (renaming an answer)
+  async function saveMany(ds: string[], value: string) {
+    const clean = value.replace(/\s+/g, " ").trim()
+    const before = marks
+    const next = { ...marks }
+    for (const d of ds) {
+      if (clean) next[d] = clean
+      else delete next[d]
+    }
+    onChange(next)
+    setSaving(true)
+    const results = await Promise.all(
+      ds.map((d) =>
+        send(`/api/trackers/${tracker.id}/marks`, "PUT", {
+          day: d,
+          value: clean || null,
+        }),
+      ),
+    )
+    setSaving(false)
+    const failed = results.find((r) => !r.ok)
+    if (failed) {
+      onChange(before)
+      setError(failed.data?.error ?? "Couldn't change those days. Try again.")
     } else setError("")
   }
 
@@ -1098,6 +1143,8 @@ function ListTrackerCard({
         <input
           ref={box}
           value={text}
+          // earlier answers, to pick from as you type
+          list={`answers-${tracker.id}`}
           onChange={(e) => setText(e.target.value)}
           onBlur={() => void save(day, text)}
           maxLength={LIST_MAX}
@@ -1105,6 +1152,13 @@ function ListTrackerCard({
           aria-label={`${tracker.name}: ${day === today ? "today" : niceDay(day)}`}
           className="min-w-0 flex-1 rounded-lg border border-white/10 bg-white/[0.03] px-3 py-1.5 text-sm text-stone-100 outline-none focus:border-white/30"
         />
+        <datalist id={`answers-${tracker.id}`}>
+          {[...new Map(days.map(([, v]) => [sameAnswer(v), v])).values()].map(
+            (v) => (
+              <option key={v} value={v} />
+            ),
+          )}
+        </datalist>
         <span className="w-14 text-xs text-stone-500" aria-live="polite">
           {saving
             ? "Saving…"
@@ -1131,7 +1185,10 @@ function ListTrackerCard({
                   return <span key={i} style={{ width: CELL, height: CELL }} />
                 const k = dayKey(date)
                 const v = marks[k]
-                const lit = k === hover || k === day
+                const lit =
+                  k === hover ||
+                  k === day ||
+                  (!!v && hoverAnswer === sameAnswer(v))
                 return (
                   <button
                     key={k}
@@ -1197,116 +1254,176 @@ function ListTrackerCard({
           ) : (
             <ol
               className="mt-3 space-y-1.5"
-              onMouseLeave={() => setHover(null)}
+              onMouseLeave={() => {
+                setHover(null)
+                setHoverAnswer(null)
+              }}
             >
-              {(order === "color" ? byColor : days)
-                .slice(0, shown)
-                .map(([d, v]) => {
-                  const color = listColor(marks, v, chosen)
-                  const open = coloring === `${d}`
-                  return (
-                    <li
-                      key={d}
-                      onMouseEnter={() => setHover(d)}
-                      className={`group/day flex flex-wrap items-center gap-x-3 gap-y-2 rounded-lg px-2 py-1 transition ${d === hover ? "bg-white/[0.04]" : ""}`}
-                    >
-                      {/* its colour: click to choose another (for every
+              {answers.slice(0, shown).map((answer) => {
+                const v = answer.text
+                const color = listColor(marks, v, chosen)
+                const open = coloring === answer.key
+                // the picked day already has this answer: clicking it
+                // changes it instead
+                const picked = answer.days.includes(day)
+                const every = allDays.has(answer.key)
+                const dates = every
+                  ? answer.days
+                  : answer.days.slice(0, FEW_DAYS)
+                return (
+                  <li
+                    key={answer.key}
+                    onMouseEnter={() => setHoverAnswer(answer.key)}
+                    className={`group/day flex flex-wrap items-center gap-x-3 gap-y-1.5 rounded-lg px-2 py-1.5 transition ${hoverAnswer === answer.key ? "bg-white/[0.04]" : ""}`}
+                  >
+                    {/* its colour: click to choose another (for every
                         day with this answer) */}
-                      <button
-                        type="button"
-                        onClick={() => setColoring(open ? null : d)}
-                        aria-expanded={open}
-                        aria-label={`Colour of “${v}”`}
-                        title="Change this answer's colour"
-                        className="grid h-5 w-5 shrink-0 place-items-center rounded-md hover:bg-white/10"
-                      >
-                        <span
-                          aria-hidden
-                          className={`h-3 w-3 rounded-[3px] ${open ? "ring-2 ring-stone-100 ring-offset-1 ring-offset-panel" : ""}`}
-                          style={{ background: color }}
-                        />
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => pick(d)}
-                        title="Change this day's answer"
-                        className={`w-28 shrink-0 text-left font-mono text-[11px] uppercase tracking-wider ${d === day ? "text-ink" : "text-stone-500 hover:text-stone-300"}`}
-                      >
-                        {niceDay(d).replace(/^\w+, /, "")}
-                      </button>
-                      <ListAnswer
-                        value={v}
-                        color={color}
-                        label={niceDay(d)}
-                        onSave={(next) => {
-                          // the box above, if it's on this day, follows
-                          if (d === day) setText(next)
-                          void save(d, next)
-                        }}
+                    <button
+                      type="button"
+                      onClick={() => setColoring(open ? null : answer.key)}
+                      aria-expanded={open}
+                      aria-label={`Colour of “${v}”`}
+                      title="Change this answer's colour"
+                      className="grid h-5 w-5 shrink-0 place-items-center rounded-md hover:bg-white/10"
+                    >
+                      <span
+                        aria-hidden
+                        className={`h-3 w-3 rounded-[3px] ${open ? "ring-2 ring-stone-100 ring-offset-1 ring-offset-panel" : ""}`}
+                        style={{ background: color }}
                       />
-                      <button
-                        type="button"
-                        onClick={() => void save(d, "")}
-                        aria-label={`Clear ${niceDay(d)}`}
-                        title="Clear this day"
-                        className="ml-auto text-stone-600 opacity-0 transition hover:text-rose-300 focus:opacity-100 group-hover/day:opacity-100 pointer-coarse:opacity-60"
-                      >
-                        ×
-                      </button>
-                      {open && (
-                        // every day with this answer takes the colour
-                        <div className="flex basis-full flex-wrap items-center gap-3 pb-1 pl-8 text-xs text-stone-400">
-                          <input
-                            type="range"
-                            min={0}
-                            max={SLIDER_MAX}
-                            value={colorHue(color)}
-                            onChange={(e) =>
-                              recolor(v, hueColor(Number(e.target.value)))
+                    </button>
+                    <ListAnswer
+                      value={v}
+                      color={color}
+                      label={`“${v}”`}
+                      // click it: this answer, for the day picked above
+                      choose={
+                        picked
+                          ? undefined
+                          : {
+                              day: day === today ? "today" : niceDay(day),
+                              pick: () => {
+                                setText(v)
+                                void save(day, v)
+                              },
                             }
-                            onKeyDown={(e) =>
-                              e.key === "Escape" && setColoring(null)
-                            }
-                            autoFocus
-                            aria-label={`Colour of “${v}”`}
-                            className="tracker-hue w-40 shrink-0 sm:w-56"
-                            style={{
-                              background: `linear-gradient(to right, ${HUES})`,
-                            }}
-                          />
-                          <span>
-                            for every “
-                            {v.length > 24 ? `${v.slice(0, 24)}…` : v}” day
-                          </span>
-                          {chosen?.[sameAnswer(v)] && (
-                            <button
-                              type="button"
-                              onClick={() => recolor(v, null)}
-                              className="underline hover:text-stone-200"
-                            >
-                              Its own colour
-                            </button>
-                          )}
+                      }
+                      // changed: on every day it was given (keeping its
+                      // colour, if you chose one)
+                      onSave={(next) => {
+                        if (answer.days.includes(day)) setText(next)
+                        const was = chosen?.[answer.key]
+                        if (next && was && !chosen?.[sameAnswer(next)])
+                          recolor(next, was)
+                        void saveMany(answer.days, next)
+                      }}
+                    />
+                    <span className="shrink-0 font-mono text-[11px] text-stone-500">
+                      {answer.days.length > 1 && `×${answer.days.length}`}
+                    </span>
+                    {/* its days: click one to pick it above; × clears it */}
+                    <span className="flex basis-full flex-wrap items-center gap-1 pl-8 sm:ml-auto sm:basis-auto sm:justify-end sm:pl-0">
+                      {dates.map((d) => (
+                        <span
+                          key={d}
+                          onMouseEnter={() => setHover(d)}
+                          onMouseLeave={() => setHover(null)}
+                          className={`group/date flex items-center rounded-md font-mono text-[10px] uppercase tracking-wider ${d === day ? "bg-white/10 text-ink" : "text-stone-500"}`}
+                        >
                           <button
                             type="button"
-                            onClick={() => setColoring(null)}
-                            className="rounded-md bg-white/10 px-2 py-0.5 text-stone-200 hover:bg-white/15"
+                            onClick={() => pick(d)}
+                            title={`${niceDay(d)}: change this day`}
+                            className="py-0.5 pl-1.5 pr-0.5 hover:text-stone-200"
                           >
-                            Done
+                            {niceDay(d)
+                              .replace(/^\w+, /, "")
+                              .replace(`, ${thisYear}`, "")}
                           </button>
-                        </div>
+                          <button
+                            type="button"
+                            onClick={() => void save(d, "")}
+                            aria-label={`Clear ${niceDay(d)}`}
+                            title="Clear this day"
+                            className="pr-1.5 text-stone-600 opacity-0 transition hover:text-rose-300 focus:opacity-100 group-hover/date:opacity-100 pointer-coarse:opacity-60"
+                          >
+                            ×
+                          </button>
+                        </span>
+                      ))}
+                      {answer.days.length > FEW_DAYS && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setAllDays((s) => {
+                              const n = new Set(s)
+                              if (every) n.delete(answer.key)
+                              else n.add(answer.key)
+                              return n
+                            })
+                          }
+                          className="px-1 font-mono text-[10px] text-stone-400 underline hover:text-stone-200"
+                        >
+                          {every
+                            ? "fewer"
+                            : `+${answer.days.length - FEW_DAYS} more`}
+                        </button>
                       )}
-                    </li>
-                  )
-                })}
-              {days.length > shown && (
+                    </span>
+                    {open && (
+                      // every day with this answer takes the colour
+                      <div className="flex basis-full flex-wrap items-center gap-3 pb-1 pl-8 text-xs text-stone-400">
+                        <input
+                          type="range"
+                          min={0}
+                          max={SLIDER_MAX}
+                          value={colorHue(color)}
+                          onChange={(e) =>
+                            recolor(v, hueColor(Number(e.target.value)))
+                          }
+                          onKeyDown={(e) =>
+                            e.key === "Escape" && setColoring(null)
+                          }
+                          autoFocus
+                          aria-label={`Colour of “${v}”`}
+                          className="tracker-hue w-40 shrink-0 sm:w-56"
+                          style={{
+                            background: `linear-gradient(to right, ${HUES})`,
+                          }}
+                        />
+                        <span>
+                          for every “{v.length > 24 ? `${v.slice(0, 24)}…` : v}”
+                          day
+                        </span>
+                        {chosen?.[answer.key] && (
+                          <button
+                            type="button"
+                            onClick={() => recolor(v, null)}
+                            className="underline hover:text-stone-200"
+                          >
+                            Its own colour
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => setColoring(null)}
+                          className="rounded-md bg-white/10 px-2 py-0.5 text-stone-200 hover:bg-white/15"
+                        >
+                          Done
+                        </button>
+                      </div>
+                    )}
+                  </li>
+                )
+              })}
+              {answers.length > shown && (
                 <li className="pt-2">
                   <button
                     type="button"
                     onClick={() => setShown((n) => n + 60)}
                     className="text-xs text-stone-400 underline hover:text-stone-200"
                   >
-                    Show more ({days.length - shown} older)
+                    Show more ({answers.length - shown} more answers)
                   </button>
                 </li>
               )}
@@ -1325,27 +1442,48 @@ function ListAnswer({
   value,
   color,
   label,
+  choose,
   onSave,
 }: {
   value: string
   color: string
   label: string
+  // clicking it gives this answer to the day picked above (unless it's
+  // that day's own: then clicking changes it)
+  choose?: { day: string; pick: () => void }
   onSave: (value: string) => void
 }) {
   const [draft, setDraft] = useState<string | null>(null)
   const style = { background: tint(color, 0.14), borderColor: tint(color, 0.5) }
   if (draft === null)
     return (
-      <button
-        type="button"
-        onClick={() => setDraft(value)}
-        title="Click to edit"
-        aria-label={`${label}: ${value}. Edit`}
-        className="min-w-0 cursor-text truncate rounded-full border px-2.5 py-0.5 text-left text-sm text-stone-100 hover:brightness-125"
-        style={style}
-      >
-        {value}
-      </button>
+      <span className="flex min-w-0 items-center gap-1">
+        <button
+          type="button"
+          onClick={() => (choose ? choose.pick() : setDraft(value))}
+          title={choose ? `Use “${value}” for ${choose.day}` : "Click to edit"}
+          aria-label={
+            choose
+              ? `Use “${value}” for ${choose.day}`
+              : `${label}: ${value}. Edit`
+          }
+          className={`min-w-0 truncate rounded-full border px-2.5 py-0.5 text-left text-sm text-stone-100 hover:brightness-125 ${choose ? "cursor-pointer" : "cursor-text"}`}
+          style={style}
+        >
+          {value}
+        </button>
+        {choose && (
+          <button
+            type="button"
+            onClick={() => setDraft(value)}
+            title="Change this answer, on every day it was given"
+            aria-label={`Edit ${label}`}
+            className="shrink-0 px-1 text-xs text-stone-600 opacity-0 transition hover:text-stone-200 focus:opacity-100 group-hover/day:opacity-100 pointer-coarse:opacity-60"
+          >
+            ✎
+          </button>
+        )}
+      </span>
     )
   const done = (keep: boolean) => {
     const next = draft.replace(/\s+/g, " ").trim()
